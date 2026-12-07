@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Mirage Vision</title>
+<meta name="description" content="Describes, detects objects in, and reads text from a photo entirely on your device using the Mirage vision model.">
+<meta name="keywords" content="vision, image-analysis">
+<meta name="app-icon" content="eye">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<script>
+window.onerror = function(msg, src, line, col, err) {
+  showGlobalError(msg, err && err.stack ? err.stack : (src + ':' + line + ':' + col));
+  return false;
+};
+window.addEventListener('unhandledrejection', function(e) {
+  var r = e.reason;
+  showGlobalError(r && r.message ? r.message : String(r), r && r.stack ? r.stack : '');
+});
+function showGlobalError(message, detail) {
+  var id = 'global-error-banner';
+  if (document.getElementById(id)) return;
+  var b = document.createElement('div');
+  b.id = id;
+  b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999999;background:#fee2e2;color:#7f1d1d;font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px;padding:10px 14px;border-bottom:1px solid #fca5a5;box-shadow:0 2px 6px rgba(0,0,0,.08)';
+  var t = document.createElement('div');
+  t.style.cssText = 'font-weight:600';
+  t.textContent = 'Something went wrong: ' + message;
+  var d = document.createElement('details');
+  d.style.cssText = 'margin-top:6px;font-size:12px;white-space:pre-wrap;word-break:break-all';
+  var s = document.createElement('summary');
+  s.style.cssText = 'cursor:pointer;color:#991b1b';
+  s.textContent = 'Technical details';
+  d.appendChild(s);
+  var pre = document.createElement('div');
+  pre.textContent = detail || '(no stack available)';
+  d.appendChild(pre);
+  var cp = document.createElement('button');
+  cp.textContent = 'Copy error';
+  cp.style.cssText = 'margin-top:8px;margin-right:8px;background:#fecaca;border:none;color:#7f1d1d;font-size:11px;padding:4px 9px;border-radius:6px;cursor:pointer;font-weight:600';
+  cp.onclick = function(){
+    var text = 'Error: ' + message + '\n\n' + (detail || '(no stack available)') + '\n\nURL: ' + location.href + '\nUA: ' + navigator.userAgent + '\nTime: ' + new Date().toISOString();
+    var done = function(){ cp.textContent = 'Copied!'; setTimeout(function(){ cp.textContent = 'Copy error'; }, 1200); };
+    var fail = function(){ cp.textContent = 'Copy failed — select below'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fail);
+    else fail();
+  };
+  var x = document.createElement('button');
+  x.textContent = '✕';
+  x.style.cssText = 'position:absolute;top:8px;right:10px;background:none;border:none;color:#7f1d1d;font-size:16px;cursor:pointer';
+  x.onclick = function(){ b.remove(); };
+  b.style.position = 'fixed';
+  b.appendChild(x);
+  b.appendChild(t);
+  b.appendChild(d);
+  b.appendChild(cp);
+  document.body ? document.body.appendChild(b) : window.addEventListener('DOMContentLoaded', function(){ document.body.appendChild(b); });
+}
+</script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<style>
+  body{-webkit-tap-highlight-color:transparent}
+  ::-webkit-scrollbar{display:none}
+  .fade-in{animation:fadeIn .25s ease-out}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+  .spin{animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  input[type=range]{accent-color:#f97316}
+  .toggle-chip[data-on="false"]{opacity:.45}
+</style>
+</head>
+<body class="bg-orange-50/40 min-h-screen text-neutral-900 font-sans">
+
+<div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-neutral-900 text-white text-sm px-4 py-2 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
+
+<header class="sticky top-0 z-40 bg-white/90 backdrop-blur border-b border-orange-100">
+  <div class="max-w-md mx-auto px-4 py-3 flex items-center gap-2.5">
+    <div class="w-9 h-9 rounded-xl bg-orange-500 flex items-center justify-center shrink-0">
+      <i data-lucide="eye" class="w-5 h-5 text-white"></i>
+    </div>
+    <div class="flex-1 min-w-0">
+      <h1 class="font-semibold text-[15px] leading-tight">Mirage Vision</h1>
+      <p class="text-[11px] text-neutral-500 leading-tight">On-device photo describer</p>
+    </div>
+    <span id="enginePill" class="text-[11px] font-medium px-2 py-1 rounded-full bg-neutral-100 text-neutral-500">idle</span>
+  </div>
+</header>
+
+<main class="max-w-md mx-auto px-4 py-4 space-y-4 pb-24">
+
+  <section class="bg-white rounded-2xl shadow-sm border border-orange-100/80 overflow-hidden">
+    <div id="stage" class="relative aspect-square bg-neutral-50 flex items-center justify-center">
+      <div id="emptyState" class="flex flex-col items-center gap-2 text-neutral-400 px-8 text-center">
+        <i data-lucide="image-plus" class="w-9 h-9"></i>
+        <p class="text-sm">Upload a photo, take one, or try a sample</p>
+      </div>
+      <video id="video" playsinline class="hidden absolute inset-0 w-full h-full object-cover"></video>
+      <canvas id="canvas" class="hidden absolute inset-0 w-full h-full object-contain"></canvas>
+      <button id="shutterBtn" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 w-14 h-14 rounded-full bg-white border-4 border-orange-500 active:scale-90 transition"></button>
+    </div>
+    <input id="fileInput" type="file" accept="image/*" class="hidden">
+    <div class="grid grid-cols-4 gap-px bg-orange-100/80 border-t border-orange-100/80">
+      <button id="uploadBtn" class="bg-white py-2.5 flex flex-col items-center gap-0.5 active:bg-orange-50 transition">
+        <i data-lucide="upload" class="w-4 h-4 text-orange-600"></i>
+        <span class="text-[10px] text-neutral-600">Upload</span>
+      </button>
+      <button id="cameraBtn" class="bg-white py-2.5 flex flex-col items-center gap-0.5 active:bg-orange-50 transition">
+        <i data-lucide="camera" class="w-4 h-4 text-orange-600"></i>
+        <span class="text-[10px] text-neutral-600">Camera</span>
+      </button>
+      <button id="sampleBtn" class="bg-white py-2.5 flex flex-col items-center gap-0.5 active:bg-orange-50 transition">
+        <i data-lucide="sparkles" class="w-4 h-4 text-orange-600"></i>
+        <span class="text-[10px] text-neutral-600">Sample</span>
+      </button>
+      <button id="clearBtn" class="bg-white py-2.5 flex flex-col items-center gap-0.5 active:bg-orange-50 transition">
+        <i data-lucide="x" class="w-4 h-4 text-neutral-400"></i>
+        <span class="text-[10px] text-neutral-600">Clear</span>
+      </button>
+    </div>
+  </section>
+
+  <button id="goBtn" disabled class="w-full py-3.5 rounded-2xl bg-orange-500 disabled:bg-neutral-200 disabled:text-neutral-400 text-white font-semibold text-[15px] active:scale-[.98] transition flex items-center justify-center gap-2 shadow-sm">
+    <i data-lucide="scan-search" class="w-4.5 h-4.5"></i>
+    <span id="goBtnLabel">Describe image</span>
+  </button>
+
+  <div id="loadingPanel" class="hidden bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4 space-y-3 fade-in">
+    <div class="flex items-center gap-2 text-sm font-medium text-neutral-700">
+      <i data-lucide="loader-2" class="w-4 h-4 text-orange-500 spin"></i>
+      <span id="loadingLabel">Loading Mirage…</span>
+    </div>
+    <div class="space-y-1.5">
+      <div class="flex justify-between text-[11px] text-neutral-500"><span>Engine</span><span id="enginePct">—</span></div>
+      <div class="h-1.5 bg-neutral-100 rounded-full overflow-hidden"><div id="engineBar" class="h-full bg-orange-400 transition-all" style="width:0%"></div></div>
+    </div>
+    <div class="space-y-1.5">
+      <div class="flex justify-between text-[11px] text-neutral-500"><span>Mirage weights (~22 MB, cached after first run)</span><span id="modelPct">—</span></div>
+      <div class="h-1.5 bg-neutral-100 rounded-full overflow-hidden"><div id="modelBar" class="h-full bg-orange-400 transition-all" style="width:0%"></div></div>
+    </div>
+  </div>
+
+  <div id="statusBanner" class="hidden text-sm rounded-xl px-3.5 py-2.5 fade-in"></div>
+  <div id="errorDetailWrap" class="hidden bg-white rounded-2xl shadow-sm border border-red-200 p-3.5 fade-in">
+    <div class="flex items-center justify-between mb-1.5">
+      <h2 class="text-xs font-semibold text-red-400 uppercase tracking-wide">Error details</h2>
+      <button id="copyErrBtn" class="text-[11px] font-medium text-orange-600">Copy</button>
+    </div>
+    <pre id="errorDetailOut" class="text-[11px] leading-relaxed bg-red-50 text-red-800 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap break-words max-h-48 overflow-y-auto"></pre>
+  </div>
+  <div id="stepLog" class="hidden text-[11px] text-neutral-400 leading-relaxed px-1 space-y-0.5"></div>
+
+  <div id="results" class="hidden space-y-4 fade-in">
+
+    <section id="sceneCard" class="hidden bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4">
+      <h2 class="text-xs font-semibold text-neutral-400 uppercase tracking-wide mb-2">Scene</h2>
+      <div id="scenePills" class="flex flex-wrap gap-1.5"></div>
+    </section>
+
+    <section class="bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Display</h2>
+        <span class="text-[11px] text-neutral-400" id="confVal">min score 0.00</span>
+      </div>
+      <input id="confRange" type="range" min="0" max="100" value="0" class="w-full mb-3">
+      <div class="flex flex-wrap gap-1.5">
+        <button data-toggle="boxes" data-on="true" class="toggle-chip text-[11px] px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 font-medium transition">Boxes</button>
+        <button data-toggle="masks" data-on="true" class="toggle-chip text-[11px] px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 font-medium transition">Masks</button>
+        <button data-toggle="labels" data-on="true" class="toggle-chip text-[11px] px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 font-medium transition">Labels</button>
+        <button data-toggle="text" data-on="true" class="toggle-chip text-[11px] px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 font-medium transition">Text</button>
+      </div>
+    </section>
+
+    <section id="objCard" class="hidden bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Objects</h2>
+        <span id="objCount" class="text-[11px] text-neutral-400"></span>
+      </div>
+      <ul id="objList" class="divide-y divide-neutral-100"></ul>
+    </section>
+
+    <section id="textCard" class="hidden bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Text found</h2>
+        <span id="textCount" class="text-[11px] text-neutral-400"></span>
+      </div>
+      <ul id="textList" class="divide-y divide-neutral-100"></ul>
+    </section>
+
+    <section class="bg-white rounded-2xl shadow-sm border border-orange-100/80 p-4">
+      <details>
+        <summary class="text-xs font-semibold text-neutral-400 uppercase tracking-wide cursor-pointer flex items-center justify-between">
+          Raw JSON
+          <button id="copyJsonBtn" class="text-[11px] font-medium text-orange-600 normal-case">Copy</button>
+        </summary>
+        <pre id="jsonOut" class="mt-3 text-[11px] leading-relaxed bg-neutral-50 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap break-words max-h-64 overflow-y-auto"></pre>
+      </details>
+    </section>
+
+  </div>
+
+  <p class="text-center text-[11px] text-neutral-400 px-6 pt-2">Your photo never leaves this device. Inference runs locally with the open-source Mirage model from Cactus Compute.</p>
+
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const stage = $('stage'), video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const emptyState = $('emptyState'), fileInput = $('fileInput'), shutterBtn = $('shutterBtn');
+const goBtn = $('goBtn'), goBtnLabel = $('goBtnLabel');
+const loadingPanel = $('loadingPanel'), loadingLabel = $('loadingLabel');
+const engineBar = $('engineBar'), enginePct = $('enginePct'), modelBar = $('modelBar'), modelPct = $('modelPct');
+const enginePill = $('enginePill'), statusBanner = $('statusBanner');
+const errorDetailWrap = $('errorDetailWrap'), errorDetailOut = $('errorDetailOut'), copyErrBtn = $('copyErrBtn');
+const stepLog = $('stepLog');
+const results = $('results'), sceneCard = $('sceneCard'), scenePills = $('scenePills');
+const objCard = $('objCard'), objList = $('objList'), objCount = $('objCount');
+const textCard = $('textCard'), textList = $('textList'), textCount = $('textCount');
+const jsonOut = $('jsonOut'), copyJsonBtn = $('copyJsonBtn');
+const confRange = $('confRange'), confVal = $('confVal');
+
+const ENGINE_JS = 'https://huggingface.co/Cactus-Compute/cactus/resolve/main/wasm/cactus.js';
+const ENGINE_WASM = 'https://huggingface.co/Cactus-Compute/cactus/resolve/main/wasm/cactus.wasm';
+const MODEL_URL = 'https://huggingface.co/Cactus-Compute/mirage/resolve/main/mirage.cact';
+const SAMPLE_URL = 'https://cactuscompute.com/mirage/coco-231049.jpg';
+const OUT_CAPACITY = 16 * 1024 * 1024;
+const MAX_EDGE = 1024;
+const CACTUS_VISION = 4;
+const CACHE_NAME = 'mirage-vision-v1';
+const PALETTE = ['#f97316','#0ea5e9','#22c55e','#eab308','#a855f7','#ef4444','#14b8a6','#ec4899'];
+
+let stream = null, loadedImage = null, lastResult = null, selectedIndex = -1, minScore = 0;
+const toggles = { boxes: true, masks: true, labels: true, text: true };
+const engine = { Module: null, ready: false, loading: null };
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.opacity = '1';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.style.opacity = '0', 1600);
+}
+
+function setStatus(msg, kind, detail) {
+  if (!msg) {
+    statusBanner.classList.add('hidden');
+    errorDetailWrap.classList.add('hidden');
+    return;
+  }
+  statusBanner.classList.remove('hidden');
+  statusBanner.className = 'text-sm rounded-xl px-3.5 py-2.5 fade-in ' +
+    (kind === 'err' ? 'bg-red-50 text-red-700' : kind === 'ok' ? 'bg-green-50 text-green-700' : 'bg-orange-50 text-orange-700');
+  statusBanner.textContent = msg;
+  if (kind === 'err' && detail) {
+    errorDetailOut.textContent = detail;
+    errorDetailWrap.classList.remove('hidden');
+  } else {
+    errorDetailWrap.classList.add('hidden');
+  }
+}
+
+copyErrBtn.onclick = async (e) => {
+  e.preventDefault();
+  const text = statusBanner.textContent + '\n\n' + errorDetailOut.textContent +
+    '\n\nURL: ' + location.href + '\nUA: ' + navigator.userAgent + '\nTime: ' + new Date().toISOString();
+  try { await navigator.clipboard.writeText(text); copyErrBtn.textContent = 'Copied!'; setTimeout(() => copyErrBtn.textContent = 'Copy', 1200); }
+  catch (err) { copyErrBtn.textContent = 'Copy failed'; setTimeout(() => copyErrBtn.textContent = 'Copy', 1200); }
+};
+
+function logStep(msg) {
+  stepLog.classList.remove('hidden');
+  const line = document.createElement('div');
+  const time = new Date().toLocaleTimeString([], { hour12: false });
+  line.textContent = '[' + time + '] ' + msg;
+  stepLog.appendChild(line);
+  stepLog.scrollTop = stepLog.scrollHeight;
+}
+
+function clearLog() {
+  stepLog.innerHTML = '';
+  stepLog.classList.add('hidden');
+}
+
+function setPill(text, kind) {
+  enginePill.textContent = text;
+  enginePill.className = 'text-[11px] font-medium px-2 py-1 rounded-full ' +
+    (kind === 'ok' ? 'bg-green-100 text-green-700' : kind === 'err' ? 'bg-red-100 text-red-700' : kind === 'busy' ? 'bg-orange-100 text-orange-700' : 'bg-neutral-100 text-neutral-500');
+}
+
+function showStage(mode) {
+  emptyState.classList.toggle('hidden', mode !== 'empty');
+  video.classList.toggle('hidden', mode !== 'video');
+  canvas.classList.toggle('hidden', mode === 'empty' || mode === 'video');
+  shutterBtn.classList.toggle('hidden', mode !== 'video');
+}
+
+function loadScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    if (typeof window.createCactus === 'function') { logStep('Engine script already loaded, skipping.'); return resolve(); }
+    logStep('Requesting engine script: ' + src);
+    const startedAt = Date.now();
+    const s = document.createElement('script');
+    s.src = src;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => {
+      logStep('Script tag loaded in ' + (Date.now() - startedAt) + 'ms, checking for createCactus…');
+      if (typeof window.createCactus !== 'function') {
+        const err = new Error('Engine script loaded but did not define window.createCactus. The file at that URL may not be the expected engine build, or it was blocked/redirected to something else (e.g. an HTML error page).');
+        err.detail = 'URL: ' + src + '\ntypeof window.createCactus after load: ' + typeof window.createCactus;
+        return reject(err);
+      }
+      resolve();
+    };
+    s.onerror = () => {
+      const elapsed = Date.now() - startedAt;
+      const err = new Error('The browser refused or failed to load the Cactus engine script (network/CORS/MIME block, ad-blocker, or offline).');
+      err.detail = 'URL: ' + src + '\nElapsed before failure: ' + elapsed + 'ms\nnavigator.onLine: ' + navigator.onLine +
+        '\nLikely causes: (1) the host blocked cross-origin script loading for this URL, (2) a browser extension/ad-blocker blocked it, (3) no network connectivity, (4) the URL redirected or 404s.\nTry opening the URL directly in a new tab to see what it actually returns.';
+      reject(err);
+    };
+    document.head.appendChild(s);
+  });
+}
+
+async function fetchWithProgress(url, bar, pct, cacheable) {
+  if (cacheable && 'caches' in window) {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const hit = await cache.match(url);
+      if (hit) {
+        logStep('Found cached copy of ' + url.split('/').pop());
+        bar.style.width = '100%'; pct.textContent = 'cached';
+        return new Uint8Array(await hit.arrayBuffer());
+      }
+    } catch (e) { logStep('Cache lookup failed (' + e.message + '), will fetch from network.'); }
+  }
+  logStep('Fetching ' + url + ' …');
+  const startedAt = Date.now();
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (e) {
+    const err = new Error('Network request to download "' + url.split('/').pop() + '" failed before a response came back (likely blocked by CORS, offline, DNS failure, or the request was aborted).');
+    err.detail = 'URL: ' + url + '\nUnderlying error: ' + e.name + ': ' + e.message + '\nnavigator.onLine: ' + navigator.onLine + '\nElapsed: ' + (Date.now()-startedAt) + 'ms';
+    throw err;
+  }
+  logStep('Got HTTP ' + res.status + ' for ' + url.split('/').pop() + ' after ' + (Date.now()-startedAt) + 'ms');
+  if (!res.ok) {
+    const bodyPreview = await res.clone().text().then(t => t.slice(0,300)).catch(() => '(could not read body)');
+    const err = new Error('Download failed: HTTP ' + res.status + ' ' + res.statusText + ' for ' + url.split('/').pop());
+    err.detail = 'URL: ' + url + '\nStatus: ' + res.status + ' ' + res.statusText + '\nContent-Type: ' + (res.headers.get('content-type')||'(none)') + '\nBody preview: ' + bodyPreview;
+    throw err;
+  }
+  const contentType = res.headers.get('content-type') || '';
+  const total = Number(res.headers.get('content-length')) || 0;
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    bar.style.width = '100%'; pct.textContent = (buf.length / 1048576).toFixed(1) + ' MB';
+    logStep('Downloaded ' + (buf.length/1048576).toFixed(1) + ' MB (no streaming support in this browser)');
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks = []; let received = 0;
+  for (;;) {
+    let step;
+    try { step = await reader.read(); }
+    catch (e) {
+      const err = new Error('Download of "' + url.split('/').pop() + '" was interrupted partway through (' + (received/1048576).toFixed(1) + ' MB received).');
+      err.detail = 'URL: ' + url + '\nBytes received before failure: ' + received + '\nUnderlying error: ' + e.name + ': ' + e.message;
+      throw err;
+    }
+    if (step.done) break;
+    chunks.push(step.value); received += step.value.length;
+    if (total) { const f = received / total; bar.style.width = (f*100).toFixed(1)+'%'; pct.textContent = Math.round(f*100)+'%'; }
+    else pct.textContent = (received/1048576).toFixed(1)+' MB';
+  }
+  const bytes = new Uint8Array(received); let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.length; }
+  bar.style.width = '100%'; pct.textContent = (received/1048576).toFixed(1)+' MB';
+  logStep('Finished downloading ' + url.split('/').pop() + ': ' + (received/1048576).toFixed(1) + ' MB, content-type ' + (contentType||'(none)'));
+  if (cacheable && 'caches' in window) {
+    try { const cache = await caches.open(CACHE_NAME); await cache.put(url, new Response(bytes)); logStep('Cached ' + url.split('/').pop() + ' for next time.'); }
+    catch (e) { logStep('Could not cache ' + url.split('/').pop() + ' (' + e.message + ')'); }
+  }
+  return bytes;
+}
+
+function writeCString(Module, str) {
+  const bytes = new TextEncoder().encode(str);
+  const ptr = Module._malloc(bytes.length + 1);
+  Module.HEAPU8.set(bytes, ptr);
+  Module.HEAPU8[ptr + bytes.length] = 0;
+  return ptr;
+}
+
+async function ensureEngine() {
+  if (engine.ready) return engine.Module;
+  if (engine.loading) return engine.loading;
+  engine.loading = (async () => {
+    clearLog();
+    loadingPanel.classList.remove('hidden');
+    setPill('loading', 'busy');
+    loadingLabel.textContent = 'Loading engine…';
+    logStep('Starting engine load.');
+    await loadScriptOnce(ENGINE_JS);
+    logStep('Engine script ready, downloading WASM binary…');
+    const wasmBytes = await fetchWithProgress(ENGINE_WASM, engineBar, enginePct, true);
+    logStep('Initializing WASM module (createCactus)…');
+    let Module;
+    try {
+      Module = await window.createCactus({ wasmBinary: wasmBytes });
+    } catch (e) {
+      const err = new Error('The engine downloaded but failed to initialize in this browser.');
+      err.detail = 'Underlying error: ' + (e && e.message ? e.message : String(e)) + (e && e.stack ? '\n' + e.stack : '');
+      throw err;
+    }
+    engine.Module = Module;
+    logStep('WASM module initialized.');
+    loadingLabel.textContent = 'Downloading Mirage weights…';
+    const weights = await fetchWithProgress(MODEL_URL, modelBar, modelPct, true);
+    logStep('Loading weights into engine (' + (weights.length/1048576).toFixed(1) + ' MB)…');
+    const ptr = Module._malloc(weights.length);
+    if (!ptr) {
+      const err = new Error('Out of memory while loading the model.');
+      err.detail = 'Tried to allocate ' + weights.length + ' bytes (' + (weights.length/1048576).toFixed(1) + ' MB) in WASM heap and failed.';
+      throw err;
+    }
+    Module.HEAPU8.set(weights, ptr);
+    const code = Module._cactus_load(ptr, BigInt(weights.length));
+    Module._free(ptr);
+    if (code < 0) {
+      const native = Module.UTF8ToString(Module._cactus_last_error());
+      const err = new Error(native || 'Failed to load the Mirage model.');
+      err.detail = 'cactus_load return code: ' + code + '\nNative error string: ' + (native || '(empty)') + '\nWeights size: ' + weights.length + ' bytes';
+      throw err;
+    }
+    const models = Module._cactus_models();
+    if (!(models & CACTUS_VISION)) {
+      const err = new Error('Loaded archive is not a Mirage vision model.');
+      err.detail = 'cactus_models() returned bitmask ' + models + ', expected vision bit ' + CACTUS_VISION + ' to be set.';
+      throw err;
+    }
+    logStep('Model loaded and verified as vision model.');
+    engine.ready = true;
+    loadingPanel.classList.add('hidden');
+    setPill('ready', 'ok');
+    return Module;
+  })();
+  try { return await engine.loading; }
+  catch (e) { setPill('failed', 'err'); loadingPanel.classList.add('hidden'); logStep('FAILED: ' + e.message); throw e; }
+  finally { engine.loading = null; }
+}
+
+function imageToRGB(img) {
+  const iw = img.naturalWidth || img.videoWidth, ih = img.naturalHeight || img.videoHeight;
+  const scale = Math.min(1, MAX_EDGE / Math.max(iw, ih));
+  const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+  const off = document.createElement('canvas'); off.width = w; off.height = h;
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  octx.drawImage(img, 0, 0, w, h);
+  const rgba = octx.getImageData(0, 0, w, h).data;
+  const rgb = new Uint8Array(w * h * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4) { rgb[j++]=rgba[i]; rgb[j++]=rgba[i+1]; rgb[j++]=rgba[i+2]; }
+  return { rgb, w, h };
+}
+
+async function describeImage(img) {
+  const Module = await ensureEngine();
+  const { rgb, w, h } = imageToRGB(img);
+  const rgbPtr = Module._malloc(rgb.length);
+  const optsPtr = writeCString(Module, '{}');
+  const outPtr = Module._malloc(OUT_CAPACITY);
+  try {
+    if (!rgbPtr || !outPtr) throw new Error('Out of memory while running inference.');
+    Module.HEAPU8.set(rgb, rgbPtr);
+    const code = Module._cactus_describe(rgbPtr, w, h, optsPtr, 0, 0, outPtr, OUT_CAPACITY);
+    if (code < 0) {
+      const native = Module.UTF8ToString(Module._cactus_last_error());
+      const err = new Error(native || 'Mirage could not describe this image.');
+      err.detail = 'cactus_describe return code: ' + code + '\nNative error string: ' + (native || '(empty)') + '\nImage size: ' + w + 'x' + h;
+      throw err;
+    }
+    return JSON.parse(Module.UTF8ToString(outPtr));
+  } finally {
+    Module._free(rgbPtr); Module._free(optsPtr); Module._free(outPtr);
+  }
+}
+
+function toPixels(bbox, w, h) {
+  return [(bbox[0]/1000)*w, (bbox[1]/1000)*h, (bbox[2]/1000)*w, (bbox[3]/1000)*h];
+}
+
+function passes(item) { return !item || typeof item.score !== 'number' || item.score >= minScore; }
+
+function redraw() {
+  if (!loadedImage) return;
+  const w = loadedImage.naturalWidth || loadedImage.videoWidth, h = loadedImage.naturalHeight || loadedImage.videoHeight;
+  canvas.width = w; canvas.height = h;
+  ctx.clearRect(0,0,w,h); ctx.drawImage(loadedImage,0,0,w,h);
+  if (!lastResult) return;
+  const fontSize = Math.max(14, Math.round(w/36));
+  ctx.font = `600 ${fontSize}px -apple-system, sans-serif`; ctx.textBaseline = 'top';
+  const objects = lastResult.objects || [];
+  if (toggles.masks) objects.forEach((o,i) => {
+    if (!o || !Array.isArray(o.mask) || o.mask.length < 6 || !passes(o)) return;
+    const c = PALETTE[i % PALETTE.length], active = i === selectedIndex;
+    ctx.save(); if (selectedIndex>=0 && !active) ctx.globalAlpha = 0.25;
+    ctx.beginPath();
+    for (let k=0;k+1<o.mask.length;k+=2){ const px=(o.mask[k]/1000)*w, py=(o.mask[k+1]/1000)*h; k===0?ctx.moveTo(px,py):ctx.lineTo(px,py); }
+    ctx.closePath(); ctx.fillStyle = c+'46'; ctx.fill(); ctx.strokeStyle = c+'e6'; ctx.lineWidth = active?4:1.5; ctx.stroke(); ctx.restore();
+  });
+  objects.forEach((o,i) => {
+    if (!o || !Array.isArray(o.bbox) || o.bbox.length!==4 || !passes(o)) return;
+    const [x1,y1,x2,y2] = toPixels(o.bbox,w,h), c = PALETTE[i % PALETTE.length], active = i === selectedIndex;
+    ctx.save(); if (selectedIndex>=0 && !active) ctx.globalAlpha = 0.35;
+    if (toggles.boxes) { ctx.strokeStyle = c; ctx.lineWidth = active?5:3; ctx.strokeRect(x1,y1,x2-x1,y2-y1); }
+    if (toggles.labels) {
+      const label = (o.name||'object') + (typeof o.score==='number' ? ' '+o.score.toFixed(2) : '');
+      const pad=5, tw = ctx.measureText(label).width, bh = fontSize+pad*2;
+      let by = y1-bh-3; if (by<0) by = y1+3;
+      ctx.fillStyle = c; ctx.fillRect(x1,by,tw+pad*2,bh);
+      ctx.fillStyle = '#fff'; ctx.fillText(label, x1+pad, by+pad);
+    }
+    ctx.restore();
+  });
+  if (toggles.text) {
+    ctx.setLineDash([6,4]);
+    (lastResult.text||[]).forEach(t => {
+      if (!t || !Array.isArray(t.bbox) || t.bbox.length!==4 || !passes(t)) return;
+      const [x1,y1,x2,y2] = toPixels(t.bbox,w,h);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+    });
+    ctx.setLineDash([]);
+  }
+}
+
+function renderScene() {
+  const scene = lastResult && lastResult.scene;
+  scenePills.innerHTML = '';
+  if (!scene) { sceneCard.classList.add('hidden'); return; }
+  const entries = Object.entries(scene).filter(([,v]) => v);
+  if (!entries.length) { sceneCard.classList.add('hidden'); return; }
+  sceneCard.classList.remove('hidden');
+  entries.forEach(([k,v]) => {
+    const pill = document.createElement('span');
+    pill.className = 'text-[11px] px-2.5 py-1 rounded-full bg-orange-50 text-orange-700';
+    pill.textContent = k.replace(/_/g,' ') + ': ' + (typeof v === 'object' ? JSON.stringify(v) : v);
+    scenePills.appendChild(pill);
+  });
+}
+
+function renderObjects() {
+  const objs = lastResult && lastResult.objects || [];
+  objList.innerHTML = '';
+  if (!objs.length) { objCard.classList.add('hidden'); return; }
+  objCard.classList.remove('hidden');
+  let shown = 0;
+  objs.forEach((o,i) => {
+    if (!passes(o)) return; shown++;
+    const li = document.createElement('li');
+    li.className = 'py-2.5 flex items-center gap-2.5 active:bg-orange-50 -mx-1 px-1 rounded-lg transition cursor-pointer';
+    const dot = document.createElement('span');
+    dot.className = 'w-2.5 h-2.5 rounded-full shrink-0';
+    dot.style.background = PALETTE[i % PALETTE.length];
+    const name = document.createElement('div'); name.className = 'flex-1 min-w-0';
+    const bits = [o.description && o.description.color, o.description && o.description.shape, o.position].filter(Boolean).join(' · ');
+    name.innerHTML = `<div class="text-sm font-medium truncate">${o.name || 'object'}</div>${bits ? `<div class="text-[11px] text-neutral-400 truncate">${bits}</div>` : ''}`;
+    const score = document.createElement('span'); score.className = 'text-[11px] text-neutral-400 shrink-0';
+    score.textContent = typeof o.score === 'number' ? o.score.toFixed(2) : '';
+    li.append(dot, name, score);
+    li.onclick = () => { selectedIndex = selectedIndex === i ? -1 : i; redraw(); };
+    objList.appendChild(li);
+  });
+  objCount.textContent = shown + (shown===1 ? ' object' : ' objects');
+}
+
+function renderText() {
+  const texts = lastResult && lastResult.text || [];
+  textList.innerHTML = '';
+  if (!texts.length) { textCard.classList.add('hidden'); return; }
+  textCard.classList.remove('hidden');
+  let shown = 0;
+  texts.forEach(t => {
+    if (!passes(t)) return; shown++;
+    const li = document.createElement('li');
+    li.className = 'py-2.5 flex items-center justify-between gap-2 active:bg-orange-50 -mx-1 px-1 rounded-lg transition cursor-pointer';
+    li.innerHTML = `<span class="text-sm truncate">“${t.string || '(unreadable)'}”</span><span class="text-[11px] text-orange-500 shrink-0">copy</span>`;
+    li.onclick = async () => {
+      try { await navigator.clipboard.writeText(t.string || ''); toast('Copied'); }
+      catch (e) { toast('Could not copy'); }
+    };
+    textList.appendChild(li);
+  });
+  textCount.textContent = shown + (shown===1 ? ' string' : ' strings');
+}
+
+function renderAll() {
+  renderScene(); renderObjects(); renderText(); redraw();
+  jsonOut.textContent = JSON.stringify(lastResult, null, 2);
+  results.classList.remove('hidden');
+}
+
+async function setImageSource(imgEl) {
+  loadedImage = imgEl; lastResult = null; selectedIndex = -1;
+  results.classList.add('hidden'); setStatus('');
+  showStage('canvas'); redraw();
+  goBtn.disabled = false;
+}
+
+async function loadFromBlobUrl(url) {
+  const img = new Image();
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not decode that image.')); img.src = url; });
+  await setImageSource(img);
+}
+
+$('uploadBtn').onclick = () => fileInput.click();
+fileInput.onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  if (!f.type.startsWith('image/')) { setStatus('That file is not an image.', 'err'); return; }
+  loadFromBlobUrl(URL.createObjectURL(f)).catch(err => setStatus(err.message, 'err', err.detail || err.stack || ''));
+};
+
+$('sampleBtn').onclick = async () => {
+  try {
+    setStatus('Loading sample photo…');
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not load the sample photo — check your connection.')); img.src = SAMPLE_URL + '?' + Date.now(); });
+    await setImageSource(img);
+    setStatus('');
+  } catch (e) { setStatus(e.message, 'err', e.detail || e.stack || ''); }
+};
+
+$('cameraBtn').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    video.srcObject = stream; await video.play();
+    showStage('video'); goBtn.disabled = true; results.classList.add('hidden'); setStatus('');
+  } catch (e) { setStatus('Camera unavailable: ' + e.message, 'err'); }
+};
+
+shutterBtn.onclick = async () => {
+  const off = document.createElement('canvas'); off.width = video.videoWidth; off.height = video.videoHeight;
+  off.getContext('2d').drawImage(video, 0, 0);
+  stream.getTracks().forEach(t => t.stop()); stream = null;
+  const img = new Image();
+  await new Promise(res => { img.onload = res; img.src = off.toDataURL('image/jpeg', 0.92); });
+  await setImageSource(img);
+};
+
+$('clearBtn').onclick = () => {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  loadedImage = null; lastResult = null; selectedIndex = -1;
+  showStage('empty'); results.classList.add('hidden'); setStatus('');
+  goBtn.disabled = true; fileInput.value = '';
+};
+
+document.querySelectorAll('.toggle-chip').forEach(btn => {
+  btn.onclick = () => {
+    const key = btn.dataset.toggle; toggles[key] = !toggles[key];
+    btn.dataset.on = String(toggles[key]); redraw();
+  };
+});
+
+confRange.oninput = () => {
+  minScore = confRange.value / 100;
+  confVal.textContent = 'min score ' + minScore.toFixed(2);
+  renderObjects(); renderText(); redraw();
+};
+
+copyJsonBtn.onclick = async (e) => {
+  e.preventDefault();
+  try { await navigator.clipboard.writeText(jsonOut.textContent); toast('JSON copied'); }
+  catch (err) { toast('Could not copy'); }
+};
+
+goBtn.onclick = async () => {
+  if (!loadedImage) return;
+  goBtn.disabled = true; goBtnLabel.textContent = 'Working…';
+  setStatus(''); results.classList.add('hidden');
+  try {
+    lastResult = await describeImage(loadedImage);
+    selectedIndex = -1;
+    renderAll();
+    setStatus('Done — tap an object to highlight it.', 'ok');
+  } catch (e) {
+    const detail = e.detail || e.stack || '';
+    setStatus(e.message || 'Something went wrong describing this image.', 'err', detail);
+  } finally {
+    goBtn.disabled = false; goBtnLabel.textContent = 'Describe image';
+  }
+};
+
+lucide.createIcons();
+</script>
+</body>
+</html>
